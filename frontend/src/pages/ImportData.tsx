@@ -3,21 +3,22 @@ import {FileSpreadsheet,Download,UploadCloud,CheckCircle2,AlertCircle} from "luc
 import {api} from "../api";
 
 type DatasetKey="expenses"|"income"|"advances"|"parties"|"ads";
-type ImportResult={dataset:string;file:string;imported:number};
+type ImportResult={dataset:string;file:string;imported:number;skipped?:number};
+type DatasetInfo={label:string;description:string;required:string[];format:string};
 
-const datasets:Record<DatasetKey,{label:string;description:string;required:string[]}>={
-  expenses:{label:"Expenses",description:"Bills, reimbursements and issue-wise costs.",required:["expense_date","category","total_amount"]},
-  income:{label:"Income",description:"Advertising, sponsorship and other revenue.",required:["invoice_date","customer","income_type","invoice_total"]},
-  advances:{label:"Advances",description:"Staff advances and reimbursement balances.",required:["person_name","advance_date","amount"]},
-  parties:{label:"Parties",description:"Advertisers, vendors, employees and consultants.",required:["party_name"]},
-  ads:{label:"Ad Bookings",description:"Bookings, artwork, invoices and publication status.",required:["booking_date","customer","magazine_issue"]}
+const datasets:Record<DatasetKey,DatasetInfo>={
+  expenses:{label:"Expenses",description:"Bills, reimbursements and issue-wise costs.",required:["Date","Particular","Money Paid"],format:"Reads every worksheet, including monthly sheets. Category defaults to Miscellaneous when it is not present."},
+  income:{label:"Income",description:"Advertising, sponsorship and other revenue.",required:["Date","Company Name","Invoice Value"],format:"Accepts Date, Company Name, Invoice Value, and optional Received columns. Income type defaults to Other Income."},
+  advances:{label:"Advances",description:"Staff advances and reimbursement balances.",required:["person_name","advance_date","amount"],format:"Uses the downloaded template format."},
+  parties:{label:"Parties",description:"Advertisers, vendors, employees and consultants.",required:["party_name"],format:"Uses the downloaded template format."},
+  ads:{label:"Ad Bookings",description:"Bookings, artwork, invoices and publication status.",required:["booking_date","customer","magazine_issue"],format:"Uses the downloaded template format."}
 };
 
 function errorMessage(error:unknown){
   const detail=(error as any)?.response?.data?.detail;
   if(typeof detail==="string") return detail;
   if(detail?.message){
-    const rows=(detail.errors||[]).slice(0,5).map((x:any)=>`Row ${x.row}: ${x.errors.join(", ")}`).join(" | ");
+    const rows=(detail.errors||[]).slice(0,5).map((x:any)=>`${x.sheet?`${x.sheet} `:""}Row ${x.row}: ${x.errors.join(", ")}`).join(" | ");
     return rows?`${detail.message} ${rows}`:detail.message;
   }
   return "The workbook could not be imported. Check the file and try again.";
@@ -48,7 +49,7 @@ export default function ImportData(){
     try{
       const body=new FormData();body.append("file",file);
       const response=await api.post(`/imports/${dataset}`,body,{headers:{"Content-Type":"multipart/form-data"}});
-      setResult(response.data);setMessage(`Imported ${response.data.imported} ${selected.label.toLowerCase()} record${response.data.imported===1?"":"s"}.`);setFile(null);
+      setResult(response.data);setMessage(`Imported ${response.data.imported} ${selected.label.toLowerCase()} record${response.data.imported===1?"":"s"}.${response.data.skipped?` Skipped ${response.data.skipped} summary or incomplete row${response.data.skipped===1?"":"s"}.`:""}`);setFile(null);
     }catch(error){setError(errorMessage(error));}
     finally{setBusy(false);}
   }
@@ -60,17 +61,17 @@ export default function ImportData(){
         <div className="import-heading"><div className="import-icon"><FileSpreadsheet size={22}/></div><div><h3>Choose what to import</h3><p>Each dataset has its own template and validation rules.</p></div></div>
         <label>Dataset<select value={dataset} onChange={event=>{setDataset(event.target.value as DatasetKey);setFile(null);setMessage("");setError("");setResult(null);}}>{Object.entries(datasets).map(([key,item])=><option key={key} value={key}>{item.label}</option>)}</select></label>
         <div className="import-dataset-note"><strong>{selected.label}</strong><span>{selected.description}</span></div>
-        <div className="required-fields"><span>Required columns</span><div>{selected.required.map(column=><code key={column}>{column}</code>)}</div></div>
+        <div className="required-fields"><span>Expected columns</span><div>{selected.required.map(column=><code key={column}>{column}</code>)}</div><small>{selected.format}</small></div>
         <button type="button" className="secondary" onClick={downloadTemplate}><Download size={17}/> Download Excel template</button>
       </section>
       <section className="card import-card">
-        <div className="import-heading"><div className="import-icon"><UploadCloud size={22}/></div><div><h3>Upload workbook</h3><p>Use the first worksheet in an .xlsx or .xlsm file.</p></div></div>
+        <div className="import-heading"><div className="import-icon"><UploadCloud size={22}/></div><div><h3>Upload workbook</h3><p>Header rows are detected automatically; expense workbooks can contain multiple monthly sheets.</p></div></div>
         <label className="upload-dropzone"><input type="file" accept=".xlsx,.xlsm" onChange={selectFile}/><span>{file?file.name:"Choose an Excel file"}</span><small>{file?`${(file.size/1024).toFixed(1)} KB selected`:`Click to browse or drop a workbook here`}</small></label>
         <button type="button" className="primary import-submit" disabled={busy||!file} onClick={submit}>{busy?"Importing...":"Import records"}</button>
         {message&&<div className="import-alert success"><CheckCircle2 size={18}/>{message}</div>}
         {error&&<div className="import-alert error"><AlertCircle size={18}/><span>{error}</span></div>}
       </section>
     </div>
-    <section className="card import-help"><h3>Before you upload</h3><p>Keep the column names from the template, use one record per row, and make sure required dates and amounts are filled in. The import is all-or-nothing, so a workbook with validation errors will not create partial records.</p></section>
+    <section className="card import-help"><h3>Before you upload</h3><p>Keep one record per row and make sure required dates and amounts are filled in. Title rows, blank rows, and extra worksheet columns are ignored. Invalid rows stop the import; monthly expense subtotal and incomplete rows are skipped and reported after a successful import.</p></section>
   </>;
 }
