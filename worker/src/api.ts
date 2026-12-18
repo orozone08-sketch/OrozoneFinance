@@ -78,7 +78,7 @@ api.get('/imports/:dataset/template', async c => {
   const name = c.req.param('dataset').toLowerCase(), config = datasets[name];
   if (!config) return c.json({ detail: 'Unknown import dataset' }, 404);
   const workbook = new ExcelJS.Workbook();
-  workbook.addWorksheet(name).addRow(config.columns);
+  workbook.addWorksheet(name).addRow(config.templateColumns || config.columns);
   const buffer = await workbook.xlsx.writeBuffer();
   return new Response(new Uint8Array(buffer), { headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="orozone_${name}_import_template.xlsx"` } });
 });
@@ -91,30 +91,55 @@ api.post('/imports/:dataset', async c => {
   try { file = (await c.req.formData()).get('file'); } catch { return c.json({ detail: 'Invalid multipart upload' }, 400); }
   if (!(file instanceof File) || !/\.(xlsx|xlsm)$/i.test(file.name)) return c.json({ detail: 'Please upload an .xlsx or .xlsm Excel file' }, 400);
   if (file.size > 5 * 1024 * 1024) return c.json({ detail: 'Workbook upload limit is 5 MB' }, 413);
-  let sheet: ReturnType<typeof readWorkbook>;
-  try { sheet = readWorkbook(await file.arrayBuffer()); } catch (error) { return c.json({ detail: `Could not read the Excel file: ${error instanceof Error ? error.message : 'Invalid workbook'}` }, 400); }
-  if (!sheet.rows.length) return c.json({ detail: 'The first worksheet is empty' }, 400);
-  const headers: Record<number, string> = {};
-  sheet.headers.forEach((header, index) => {
-    const normalized = header.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-    const key = config.aliases[normalized] || normalized;
-    if (config.columns.includes(key)) headers[index] = key;
-  });
-  const statements: D1PreparedStatement[] = [], errors: { row: number; errors: string[] }[] = [];
-  sheet.rows.forEach(row => {
-    if (!row.cells.some(value => value !== null && value !== undefined && value !== '')) return;
-    const source: Record<string, unknown> = {};
-    for (const [column, key] of Object.entries(headers)) {
-      source[key] = row.cells[Number(column)];
-      if (sheet.date1904 && key.endsWith('_date') && typeof source[key] === 'number') source[key] = Number(source[key]) + 1462;
+  let workbook: ReturnType<typeof readWorkbook>;
+  try { workbook = readWorkbook(await file.arrayBuffer()); } catch (error) { return c.json({ detail: `Could not read the Excel file: ${error instanceof Error ? error.message : 'Invalid workbook'}` }, 400); }
+  if (!workbook.sheets.length) return c.json({ detail: 'The workbook has no worksheets' }, 400);
+  const aliases = Object.fromEntries(config.columns.map(column => [column, column]));
+  Object.assign(aliases, config.aliases);
+  const normalizeHeader = (value: unknown) => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const headerMapping = (row: { cells: unknown[] }) => {
+    const mapping: Record<number, string> = {};
+    row.cells.forEach((value, index) => {
+      const key = aliases[normalizeHeader(value)];
+      if (key && config.columns.includes(key)) mapping[index] = key;
+    });
+    return mapping;
+  };
+  const statements: D1PreparedStatement[] = [], errors: { sheet: string; row: number; errors: string[] }[] = [];
+  let skipped = 0;
+  for (const sheet of workbook.sheets) {
+    const candidates = sheet.rows.slice(0, 20).map(row => ({ row, mapping: headerMapping(row) })).sort((a, b) => Object.keys(b.mapping).length - Object.keys(a.mapping).length);
+    const header = candidates[0];
+    if (!header || !Object.keys(header.mapping).length) continue;
+    let lastExpenseDate: string | null = null;
+    for (const row of sheet.rows.slice(sheet.rows.indexOf(header.row) + 1)) {
+      const recognized = Object.keys(header.mapping).map(column => row.cells[Number(column)]);
+      if (!recognized.some(value => value !== null && value !== undefined && value !== '')) continue;
+      const source: Record<string, unknown> = {};
+      for (const [column, key] of Object.entries(header.mapping)) {
+        source[key] = row.cells[Number(column)];
+        if (workbook.date1904 && key.endsWith('_date') && typeof source[key] === 'number') source[key] = Number(source[key]) + 1462;
+      }
+      const description = String(source.description ?? '').trim().toLowerCase();
+      const isExpenseSummary = name === 'expenses' && (description.startsWith('total') || (!description && source.payment_mode == null && source.paid_by == null && source.remarks == null));
+      if (isExpenseSummary) { skipped += 1; continue; }
+      if (name === 'expenses') {
+        if (source.expense_date !== null && source.expense_date !== undefined && source.expense_date !== '') lastExpenseDate = null;
+        else if (lastExpenseDate) source.expense_date = lastExpenseDate;
+        const amount = source.total_amount;
+        if (amount === null || amount === undefined || amount === '' || (typeof amount === 'string' && !Number.isFinite(Number(amount.replace(/[,₹$]/g, '').trim())))) { skipped += 1; continue; }
+      }
+      const result = validate(config, source, true);
+      if (result.errors.length) errors.push({ sheet: sheet.name, row: row.row, errors: result.errors });
+      else {
+        if (name === 'expenses') lastExpenseDate = String(result.payload.expense_date ?? lastExpenseDate ?? '');
+        statements.push(insert(c.env.DB, config, result.payload, false));
+      }
     }
-    const result = validate(config, source, true);
-    if (result.errors.length) errors.push({ row: row.row, errors: result.errors });
-    else statements.push(insert(c.env.DB, config, result.payload, false));
-  });
+  }
   if (errors.length) return c.json({ detail: { message: 'No rows were imported. Fix the workbook and try again.', errors: errors.slice(0, 50), error_count: errors.length } }, 422);
-  if (!statements.length) return c.json({ detail: 'The first worksheet is empty' }, 400);
+  if (!statements.length) return c.json({ detail: 'No importable records were found in the workbook' }, 400);
   await c.env.DB.batch(statements);
-  return c.json({ dataset: name, file: file.name, imported: statements.length });
+  return c.json({ dataset: name, file: file.name, imported: statements.length, skipped });
 });
 api.notFound(c => c.json({ detail: 'Not found' }, 404));
