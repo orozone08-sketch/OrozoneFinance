@@ -23,8 +23,15 @@ export function validate(config: Dataset, source: Record<string, unknown>, sprea
       else payload[key] = Number(value);
     } else if (key.endsWith('_date')) {
       if (spreadsheet && typeof value === 'string') {
-        const compactDate = value.trim().match(/^(\d{1,2})[-/](\d{1,2})(\d{2})$/);
-        if (compactDate) value = `20${compactDate[3]}-${compactDate[2].padStart(2, '0')}-${compactDate[1].padStart(2, '0')}`;
+        const dateText = value.trim();
+        const separatedDate = dateText.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
+        const compactDate = dateText.match(/^(\d{1,2})[-/](\d{1,2})(\d{2})$/);
+        const parts = separatedDate || compactDate;
+        if (parts) {
+          const yearText = parts[3];
+          const year = yearText.length === 2 ? `20${yearText}` : yearText.length === 3 ? `20${yearText.slice(-2)}` : yearText;
+          value = `${year}-${parts[2].padStart(2, '0')}-${parts[1].padStart(2, '0')}`;
+        }
       }
       if (spreadsheet && value instanceof Date) value = value.toISOString().slice(0, 10);
       if (spreadsheet && typeof value === 'number' && value >= 1 && value <= 2958465) value = new Date(Date.UTC(1899, 11, 30) + value * 86400000).toISOString().slice(0, 10);

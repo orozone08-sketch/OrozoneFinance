@@ -125,11 +125,18 @@ def _date_value(value: Any) -> date | None:
         return (pd.Timestamp("1899-12-30") + pd.to_timedelta(value, unit="D")).date()
     parsed = pd.to_datetime(value, errors="coerce")
     if pd.isna(parsed) and isinstance(value, str):
-        compact_date = re.fullmatch(r"(\d{1,2})[-/](\d{1,2})(\d{2})", value.strip())
-        if compact_date:
-            day, month, year = (int(part) for part in compact_date.groups())
+        date_text = value.strip()
+        separated_date = re.fullmatch(r"(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})", date_text)
+        compact_date = re.fullmatch(r"(\d{1,2})[-/](\d{1,2})(\d{2})", date_text)
+        date_parts = separated_date or compact_date
+        if date_parts:
+            day, month = int(date_parts.group(1)), int(date_parts.group(2))
+            year_text = date_parts.group(3)
+            year = int(year_text if len(year_text) == 4 else year_text[-2:])
+            if len(year_text) != 4:
+                year += 2000
             try:
-                return datetime(2000 + year, month, day).date()
+                return datetime(year, month, day).date()
             except ValueError:
                 return None
     if pd.isna(parsed):
