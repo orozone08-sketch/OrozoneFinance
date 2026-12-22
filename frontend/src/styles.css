@@ -74,6 +74,9 @@ nav { display: grid; gap: 7px; }
 .required-fields code { padding: 5px 8px; border-radius: 6px; background: #f4eee8; color: #65594f; font-size: 12px; }
 .secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: fit-content; padding: 10px 14px; border: 1px solid #e4cdb9; border-radius: 9px; background: #fffaf5; color: var(--orange-dark); font-weight: 700; cursor: pointer; }
 .secondary:hover { background: var(--orange-soft); }
+.danger-icon { display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px; border: 1px solid #edc4b7; border-radius: 8px; background: #fff7f4; color: #9a3f22; cursor: pointer; }
+.danger-icon:hover { background: #ffede6; }
+.danger-icon:disabled { opacity: .6; cursor: wait; }
 .upload-dropzone { display: grid; gap: 8px; place-items: center; min-height: 150px; padding: 20px; border: 1.5px dashed #e3b88f; border-radius: 12px; background: #fffaf5; color: var(--orange-dark); text-align: center; cursor: pointer; }
 .upload-dropzone input { display: none; }
 .upload-dropzone span { font-weight: 700; overflow-wrap: anywhere; }

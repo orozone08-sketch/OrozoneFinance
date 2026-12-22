@@ -42,6 +42,22 @@ api.get('/health', async c => {
   await c.env.DB.prepare('SELECT 1').first();
   return c.json({ ok: true, database: 'd1', storage: c.env.ATTACHMENTS ? 'ready' : 'pending_activation' });
 });
+api.get('/imports/batches/:dataset', async c => {
+  const dataset = c.req.param('dataset').toLowerCase();
+  if (!['expenses', 'income'].includes(dataset)) return c.json({ detail: 'Unknown import dataset' }, 404);
+  return c.json((await c.env.DB.prepare('SELECT id,dataset,filename,imported_count,skipped_count,created_at FROM import_batches WHERE dataset=? ORDER BY created_at DESC').bind(dataset).all()).results);
+});
+api.delete('/imports/batches/:dataset/:id', async c => {
+  const dataset = c.req.param('dataset').toLowerCase(), id = c.req.param('id');
+  if (!['expenses', 'income'].includes(dataset)) return c.json({ detail: 'Unknown import dataset' }, 404);
+  const batch = await c.env.DB.prepare('SELECT id,imported_count FROM import_batches WHERE id=? AND dataset=?').bind(id, dataset).first<{ id: string; imported_count: number }>();
+  if (!batch) return c.json({ detail: 'Imported workbook not found' }, 404);
+  await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM ${dataset} WHERE import_batch_id=?`).bind(id),
+    c.env.DB.prepare('DELETE FROM import_batches WHERE id=?').bind(id),
+  ]);
+  return c.json({ ok: true, deleted: batch.imported_count });
+});
 for (const [name, config] of Object.entries(datasets)) {
   api.get(`/${name}`, async c => c.json((await c.env.DB.prepare(`SELECT * FROM ${config.table} ORDER BY id DESC`).all()).results));
   api.post(`/${name}`, async c => {
@@ -105,7 +121,7 @@ api.post('/imports/:dataset', async c => {
     });
     return mapping;
   };
-  const statements: D1PreparedStatement[] = [], errors: { sheet: string; row: number; errors: string[] }[] = [];
+  const importedPayloads: Record<string, string | number | null>[] = [], errors: { sheet: string; row: number; errors: string[] }[] = [];
   let skipped = 0;
   for (const sheet of workbook.sheets) {
     const candidates = sheet.rows.slice(0, 20).map(row => ({ row, mapping: headerMapping(row) })).sort((a, b) => Object.keys(b.mapping).length - Object.keys(a.mapping).length);
@@ -133,13 +149,27 @@ api.post('/imports/:dataset', async c => {
       if (result.errors.length) errors.push({ sheet: sheet.name, row: row.row, errors: result.errors });
       else {
         if (name === 'expenses') lastExpenseDate = String(result.payload.expense_date ?? lastExpenseDate ?? '');
-        statements.push(insert(c.env.DB, config, result.payload, false));
+        importedPayloads.push(result.payload);
       }
     }
   }
   if (errors.length) return c.json({ detail: { message: 'No rows were imported. Fix the workbook and try again.', errors: errors.slice(0, 50), error_count: errors.length } }, 422);
-  if (!statements.length) return c.json({ detail: 'No importable records were found in the workbook' }, 400);
-  await c.env.DB.batch(statements);
-  return c.json({ dataset: name, file: file.name, imported: statements.length, skipped });
+  if (!importedPayloads.length) return c.json({ detail: 'No importable records were found in the workbook' }, 400);
+  const batchId = crypto.randomUUID();
+  const previous = await c.env.DB.prepare('SELECT id FROM import_batches WHERE dataset=? AND filename=? ORDER BY created_at DESC LIMIT 1').bind(name, file.name).first<{ id: string }>();
+  const trackedStatements = importedPayloads.map(values => {
+    return c.env.DB.prepare(`INSERT INTO ${config.table} (${[...config.columns, 'import_batch_id'].join(',')}) VALUES (${[...config.columns, 'import_batch_id'].map(() => '?').join(',')})`)
+      .bind(...config.columns.map(key => values[key] ?? null), batchId);
+  });
+  const replacementStatements = previous ? [
+    c.env.DB.prepare(`DELETE FROM ${config.table} WHERE import_batch_id=?`).bind(previous.id),
+    c.env.DB.prepare('DELETE FROM import_batches WHERE id=?').bind(previous.id),
+  ] : [];
+  await c.env.DB.batch([
+    ...replacementStatements,
+    ...trackedStatements,
+    c.env.DB.prepare('INSERT INTO import_batches(id,dataset,filename,imported_count,skipped_count) VALUES(?,?,?,?,?)').bind(batchId, name, file.name, importedPayloads.length, skipped),
+  ]);
+  return c.json({ dataset: name, file: file.name, imported: importedPayloads.length, skipped, batch_id: batchId, replaced_previous_upload: !!previous });
 });
 api.notFound(c => c.json({ detail: 'Not found' }, 404));

@@ -1,9 +1,10 @@
 import {ChangeEvent,useEffect,useState} from "react";
-import {FileSpreadsheet,Download,UploadCloud,CheckCircle2,AlertCircle} from "lucide-react";
+import {FileSpreadsheet,Download,UploadCloud,CheckCircle2,AlertCircle,Trash2} from "lucide-react";
 import {api} from "../api";
 
 type DatasetKey="expenses"|"income"|"advances"|"parties"|"ads";
-type ImportResult={dataset:string;file:string;imported:number;skipped?:number};
+type ImportResult={dataset:string;file:string;imported:number;skipped?:number;replaced_previous_upload?:boolean};
+type ImportBatch={id:string;dataset:string;filename:string;imported_count:number;skipped_count:number;created_at:string};
 type DatasetInfo={label:string;description:string;required:string[];format:string};
 type Features={imap:{enabled:boolean;message:string};attachments:{enabled:boolean;status:string}};
 
@@ -32,6 +33,8 @@ export default function ImportData(){
   const [message,setMessage]=useState("");
   const [error,setError]=useState("");
   const [result,setResult]=useState<ImportResult|null>(null);
+  const [batches,setBatches]=useState<ImportBatch[]>([]);
+  const [batchBusy,setBatchBusy]=useState("");
   const [features,setFeatures]=useState<Features|null>(null);
   const [attachment,setAttachment]=useState<File|null>(null);
   const [attachmentBusy,setAttachmentBusy]=useState(false);
@@ -39,6 +42,12 @@ export default function ImportData(){
   const [attachmentError,setAttachmentError]=useState("");
   useEffect(()=>{api.get<Features>("/features").then(response=>setFeatures(response.data)).catch(()=>{});},[]);
   const selected=datasets[dataset];
+
+  async function loadBatches(key:DatasetKey){
+    if(key!=="expenses"&&key!=="income"){setBatches([]);return;}
+    try{const response=await api.get<ImportBatch[]>(`/imports/batches/${key}`);setBatches(response.data);}catch{setBatches([]);}
+  }
+  useEffect(()=>{void loadBatches(dataset);},[dataset]);
 
   function selectFile(event:ChangeEvent<HTMLInputElement>){
     setFile(event.target.files?.[0]||null);setMessage("");setError("");setResult(null);
@@ -56,9 +65,16 @@ export default function ImportData(){
     try{
       const body=new FormData();body.append("file",file);
       const response=await api.post(`/imports/${dataset}`,body,{headers:{"Content-Type":"multipart/form-data"}});
-      setResult(response.data);setMessage(`Imported ${response.data.imported} ${selected.label.toLowerCase()} record${response.data.imported===1?"":"s"}.${response.data.skipped?` Skipped ${response.data.skipped} summary or incomplete row${response.data.skipped===1?"":"s"}.`:""}`);setFile(null);
+      setResult(response.data);setMessage(`${response.data.replaced_previous_upload?"Replaced the previous upload with this filename.":"Imported"} ${response.data.imported} ${selected.label.toLowerCase()} record${response.data.imported===1?"":"s"}.${response.data.skipped?` Skipped ${response.data.skipped} summary or incomplete row${response.data.skipped===1?"":"s"}.`:""}`);setFile(null);await loadBatches(dataset);
     }catch(error){setError(errorMessage(error));}
     finally{setBusy(false);}
+  }
+  async function deleteBatch(batch:ImportBatch){
+    if(!window.confirm(`Delete ${batch.imported_count} records imported from “${batch.filename}”? This cannot be undone.`))return;
+    setBatchBusy(batch.id);setError("");
+    try{const response=await api.delete(`/imports/batches/${dataset}/${batch.id}`);setBatches(current=>current.filter(item=>item.id!==batch.id));setMessage(`Deleted ${response.data.deleted} records from ${batch.filename}.`);}
+    catch(error){setError(errorMessage(error));}
+    finally{setBatchBusy("");}
   }
   async function uploadAttachment(){
     if(!attachment||!features?.attachments.enabled)return;
@@ -90,6 +106,7 @@ export default function ImportData(){
       </section>
     </div>
     <section className="card import-help"><h3>Before you upload</h3><p>Keep one record per row and make sure required dates and amounts are filled in. Title rows, blank rows, and extra worksheet columns are ignored. Invalid rows stop the import; monthly expense subtotal and incomplete rows are skipped and reported after a successful import.</p></section>
+    {(dataset==="expenses"||dataset==="income")&&<section className="card table-wrap"><h3>Uploaded workbooks</h3><p>Uploading a workbook again with the same filename replaces its previous imported records. You can also remove a workbook and all records from that upload here.</p><table><thead><tr><th>Workbook</th><th>Imported</th><th>Skipped</th><th>Uploaded</th><th>Action</th></tr></thead><tbody>{batches.map(batch=><tr key={batch.id}><td>{batch.filename}</td><td>{batch.imported_count}</td><td>{batch.skipped_count}</td><td>{new Date(batch.created_at.replace(" ","T")+"Z").toLocaleString()}</td><td><button type="button" className="danger-icon" disabled={batchBusy===batch.id} onClick={()=>deleteBatch(batch)} aria-label={`Delete imported workbook ${batch.filename}`}><Trash2 size={16}/>{batchBusy===batch.id?"Deleting":"Delete workbook records"}</button></td></tr>)}{!batches.length&&<tr><td colSpan={5}>No tracked workbook uploads yet.</td></tr>}</tbody></table></section>}
     {features&&<section className="card import-help"><h3>Additional import options</h3><p><strong>Mailbox import:</strong> {features.imap.message}</p><p><strong>Attachments:</strong> {features.attachments.enabled?"Upload a bill or supporting document, then copy its link into the record's bill reference or remarks.":"Waiting for R2 activation. Excel record imports remain available."}</p><label>Supporting document<input type="file" disabled={!features.attachments.enabled||attachmentBusy} onChange={event=>{setAttachment(event.target.files?.[0]||null);setAttachmentUrl("");setAttachmentError("");}}/></label><button type="button" className="secondary" disabled={!features.attachments.enabled||!attachment||attachmentBusy} onClick={uploadAttachment}>{attachmentBusy?"Uploading...":features.attachments.enabled?"Upload attachment":"Attachments pending R2"}</button>{attachmentUrl&&<p><a href={attachmentUrl} target="_blank" rel="noreferrer">Open uploaded attachment</a><br/><code>{attachmentUrl}</code></p>}{attachmentError&&<div className="import-alert error"><AlertCircle size={18}/><span>{attachmentError}</span></div>}</section>}
   </>;
 }
