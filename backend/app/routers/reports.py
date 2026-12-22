@@ -13,8 +13,8 @@ def dashboard(db: Session = Depends(get_db)):
     total_received = db.query(func.coalesce(func.sum(models.Income.amount_received), 0)).scalar() or 0
     total_advances = db.query(func.coalesce(func.sum(models.Advance.amount), 0)).scalar() or 0
     expense_by_category = [{"category": r[0] or "Uncategorised", "amount": float(r[1] or 0)} for r in db.query(models.Expense.category, func.sum(models.Expense.total_amount)).group_by(models.Expense.category).all()]
-    income_by_type = [{"type": r[0] or "Other", "amount": float(r[1] or 0)} for r in db.query(models.Income.income_type, func.sum(models.Income.invoice_total)).group_by(models.Income.income_type).all()]
-    return {"total_income": float(total_income), "total_expense": float(total_expense), "net_profit": float(total_income-total_expense), "amount_received": float(total_received), "receivable": float(total_income-total_received), "advances_given": float(total_advances), "expense_by_category": expense_by_category, "income_by_type": income_by_type}
+    income_by_type = [{"type": r[0] or "Other", "amount": float(r[1] or 0)} for r in db.query(models.Income.income_type, func.sum(models.Income.amount_received)).group_by(models.Income.income_type).all()]
+    return {"total_income": float(total_received), "total_expense": float(total_expense), "net_profit": float(total_received-total_expense), "amount_received": float(total_received), "receivable": float(total_income-total_received), "advances_given": float(total_advances), "expense_by_category": expense_by_category, "income_by_type": income_by_type}
 
 @router.get("/receivables")
 def receivables(db: Session = Depends(get_db)):
@@ -23,7 +23,7 @@ def receivables(db: Session = Depends(get_db)):
 @router.get("/issue-profitability")
 def issue_profitability(db: Session = Depends(get_db)):
     data = {}
-    for issue, amount in db.query(models.Income.magazine_issue, func.sum(models.Income.invoice_total)).group_by(models.Income.magazine_issue).all():
+    for issue, amount in db.query(models.Income.magazine_issue, func.sum(models.Income.amount_received)).group_by(models.Income.magazine_issue).all():
         key = issue or "Unassigned"; data.setdefault(key,{"issue":key,"income":0,"expense":0}); data[key]["income"] = float(amount or 0)
     for issue, amount in db.query(models.Expense.project_issue, func.sum(models.Expense.total_amount)).group_by(models.Expense.project_issue).all():
         key = issue or "Unassigned"; data.setdefault(key,{"issue":key,"income":0,"expense":0}); data[key]["expense"] = float(amount or 0)

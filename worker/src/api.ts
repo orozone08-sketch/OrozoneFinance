@@ -91,17 +91,17 @@ for (const name of ['expenses', 'income']) api.delete(`/${name}/:id`, async c =>
 });
 api.get('/reports/dashboard', async c => {
   const results = await c.env.DB.batch<Record<string, unknown>>([
-    c.env.DB.prepare('SELECT COALESCE(SUM(invoice_total),0) total_income, COALESCE(SUM(amount_received),0) amount_received FROM income'),
+    c.env.DB.prepare('SELECT COALESCE(SUM(amount_received),0) total_income, COALESCE(SUM(amount_received),0) amount_received, COALESCE(SUM(invoice_total),0) invoice_total FROM income'),
     c.env.DB.prepare('SELECT COALESCE(SUM(total_amount),0) total_expense FROM expenses'),
     c.env.DB.prepare('SELECT COALESCE(SUM(amount),0) advances_given FROM advances'),
     c.env.DB.prepare("SELECT COALESCE(category,'Uncategorised') category, SUM(total_amount) amount FROM expenses GROUP BY category"),
-    c.env.DB.prepare("SELECT COALESCE(income_type,'Other') type, SUM(invoice_total) amount FROM income GROUP BY income_type"),
+    c.env.DB.prepare("SELECT COALESCE(income_type,'Other') type, SUM(amount_received) amount FROM income GROUP BY income_type"),
   ]);
   const total_income = Number(results[0].results[0].total_income), amount_received = Number(results[0].results[0].amount_received), total_expense = Number(results[1].results[0].total_expense);
-  return c.json({ total_income, total_expense, net_profit: total_income - total_expense, amount_received, receivable: total_income - amount_received, advances_given: Number(results[2].results[0].advances_given), expense_by_category: results[3].results, income_by_type: results[4].results });
+  return c.json({ total_income, total_expense, net_profit: total_income - total_expense, amount_received, receivable: Number(results[0].results[0].invoice_total) - amount_received, advances_given: Number(results[2].results[0].advances_given), expense_by_category: results[3].results, income_by_type: results[4].results });
 });
 api.get('/reports/receivables', async c => c.json((await c.env.DB.prepare('SELECT id, invoice_no, customer, invoice_total, amount_received, invoice_total-amount_received outstanding, due_date, status FROM income WHERE invoice_total-amount_received > 0').all()).results));
-api.get('/reports/issue-profitability', async c => c.json((await c.env.DB.prepare("SELECT issue,SUM(income) income,SUM(expense) expense,SUM(income)-SUM(expense) profit FROM (SELECT COALESCE(NULLIF(magazine_issue,''),'Unassigned') issue,invoice_total income,0 expense FROM income UNION ALL SELECT COALESCE(NULLIF(project_issue,''),'Unassigned') issue,0 income,total_amount expense FROM expenses) GROUP BY issue").all()).results));
+api.get('/reports/issue-profitability', async c => c.json((await c.env.DB.prepare("SELECT issue,SUM(income) income,SUM(expense) expense,SUM(income)-SUM(expense) profit FROM (SELECT COALESCE(NULLIF(magazine_issue,''),'Unassigned') issue,amount_received income,0 expense FROM income UNION ALL SELECT COALESCE(NULLIF(project_issue,''),'Unassigned') issue,0 income,total_amount expense FROM expenses) GROUP BY issue").all()).results));
 api.get('/reports/reimbursements', async c => c.json((await c.env.DB.prepare("SELECT person,SUM(advance_given) advance_given,SUM(reimbursable_expense) reimbursable_expense,SUM(reimbursable_expense)-SUM(advance_given) balance FROM (SELECT person_name person,amount advance_given,0 reimbursable_expense FROM advances WHERE person_name<>'' UNION ALL SELECT paid_by person,0 advance_given,total_amount reimbursable_expense FROM expenses WHERE reimbursable='Yes' AND paid_by IS NOT NULL AND paid_by<>'') GROUP BY person ORDER BY person").all()).results));
 api.get('/imports/:dataset/template', async c => {
   const name = c.req.param('dataset').toLowerCase(), config = datasets[name];
