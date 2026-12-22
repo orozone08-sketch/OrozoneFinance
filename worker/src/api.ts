@@ -69,6 +69,19 @@ for (const [name, config] of Object.entries(datasets)) {
     return c.json(await insert(c.env.DB, config, payload).first());
   });
 }
+for (const name of ['expenses', 'income']) api.put(`/${name}/:id`, async c => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ detail: 'Invalid record ID' }, 422);
+  let source: unknown;
+  try { source = await c.req.json(); } catch { return c.json({ detail: 'Invalid JSON body' }, 400); }
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return c.json({ detail: 'Expected a JSON object' }, 422);
+  const config = datasets[name], { payload, errors } = validate(config, source as Record<string, unknown>);
+  if (errors.length) return c.json({ detail: errors.join('; ') }, 422);
+  const updated = await c.env.DB.prepare(`UPDATE ${config.table} SET ${config.columns.map(column => `${column}=?`).join(',')} WHERE id=? RETURNING *`)
+    .bind(...config.columns.map(column => payload[column] ?? null), id).first();
+  if (!updated) return c.json({ detail: name === 'expenses' ? 'Expense not found' : 'Income record not found' }, 404);
+  return c.json(updated);
+});
 for (const name of ['expenses', 'income']) api.delete(`/${name}/:id`, async c => {
   const id = Number(c.req.param('id'));
   if (!Number.isSafeInteger(id) || id <= 0) return c.json({ detail: 'Invalid record ID' }, 422);
@@ -157,10 +170,19 @@ api.post('/imports/:dataset', async c => {
   if (!importedPayloads.length) return c.json({ detail: 'No importable records were found in the workbook' }, 400);
   const batchId = crypto.randomUUID();
   const previous = await c.env.DB.prepare('SELECT id FROM import_batches WHERE dataset=? AND filename=? ORDER BY created_at DESC LIMIT 1').bind(name, file.name).first<{ id: string }>();
-  const trackedStatements = importedPayloads.map(values => {
-    return c.env.DB.prepare(`INSERT INTO ${config.table} (${[...config.columns, 'import_batch_id'].join(',')}) VALUES (${[...config.columns, 'import_batch_id'].map(() => '?').join(',')})`)
-      .bind(...config.columns.map(key => values[key] ?? null), batchId);
-  });
+  const dateColumn = name === 'income' ? 'invoice_date' : 'expense_date';
+  const identityColumn = name === 'income' ? 'customer' : 'description';
+  const trackedStatements: D1PreparedStatement[] = [];
+  for (const [index, values] of importedPayloads.entries()) {
+    const dateValue = values[dateColumn], identityValue = values[identityColumn];
+    const rowKey = `${batchId}:${index + 1}`;
+    if (typeof dateValue === 'string' && typeof identityValue === 'string') {
+      trackedStatements.push(c.env.DB.prepare(`UPDATE ${config.table} SET ${config.columns.map(column => `${column}=?`).join(',')},import_batch_id=?,import_row_id=? WHERE id=(SELECT id FROM ${config.table} WHERE import_batch_id IS NULL AND ${dateColumn}=? AND ${identityColumn}=? LIMIT 1)`)
+        .bind(...config.columns.map(key => values[key] ?? null), batchId, rowKey, dateValue, identityValue));
+    }
+    trackedStatements.push(c.env.DB.prepare(`INSERT INTO ${config.table} (${[...config.columns, 'import_batch_id', 'import_row_id'].join(',')}) SELECT ${[...config.columns, 'import_batch_id', 'import_row_id'].map(() => '?').join(',')} WHERE NOT EXISTS (SELECT 1 FROM ${config.table} WHERE import_row_id=?)`)
+      .bind(...config.columns.map(key => values[key] ?? null), batchId, rowKey, rowKey));
+  }
   const replacementStatements = previous ? [
     c.env.DB.prepare(`DELETE FROM ${config.table} WHERE import_batch_id=?`).bind(previous.id),
     c.env.DB.prepare('DELETE FROM import_batches WHERE id=?').bind(previous.id),
