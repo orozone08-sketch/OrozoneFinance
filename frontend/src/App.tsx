@@ -8,5 +8,6 @@ import Parties from "./pages/Parties";
 import Ads from "./pages/Ads";
 import Reports from "./pages/Reports";
 import ImportData from "./pages/ImportData";
+import Transactions from "./pages/Transactions";
 
-export default function App(){return <Routes><Route element={<Layout/>}><Route path="/" element={<Dashboard/>}/><Route path="/expenses" element={<Expenses/>}/><Route path="/income" element={<Income/>}/><Route path="/advances" element={<Advances/>}/><Route path="/parties" element={<Parties/>}/><Route path="/ads" element={<Ads/>}/><Route path="/reports" element={<Reports/>}/><Route path="/import" element={<ImportData/>}/></Route></Routes>}
+export default function App(){return <Routes><Route element={<Layout/>}><Route path="/" element={<Dashboard/>}/><Route path="/transactions" element={<Transactions/>}/><Route path="/expenses" element={<Expenses/>}/><Route path="/income" element={<Income/>}/><Route path="/advances" element={<Advances/>}/><Route path="/parties" element={<Parties/>}/><Route path="/ads" element={<Ads/>}/><Route path="/reports" element={<Reports/>}/><Route path="/import" element={<ImportData/>}/></Route></Routes>}
